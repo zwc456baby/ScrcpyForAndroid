@@ -835,12 +835,9 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
         labels.add(getString(R.string.action_start_usb));
         deviceSelectorIds.add(DEVICE_SELECTION_USB_ID);
         for (DeviceProfile profile : deviceProfiles) {
-            String label = profile.getDisplayName();
-            if (!TextUtils.isEmpty(profile.getAddress())
-                    && !profile.getAddress().equals(profile.getDisplayName())) {
-                label = label + " (" + profile.getAddress() + ")";
-            }
-            labels.add(label);
+            // Show only the profile name. Auto-created profiles are named by IP (without port),
+            // so they naturally display their IP; renamed profiles show just their custom name.
+            labels.add(profile.getDisplayName());
             deviceSelectorIds.add(profile.getId());
         }
         labels.add(getString(R.string.device_connect_new));
