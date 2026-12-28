@@ -14,6 +14,7 @@
     <string name="hint_video_encoder">例如 c2.android.avc.encoder (空=默认)</string>
     <string name="label_x">x</string>
     <string name="action_start">启动连接</string>
+    <string name="action_start_usb">通过 USB 连接</string>
     <string name="usb_no_device">未检测到 USB 设备，请用数据线连接设备。</string>
     <string name="usb_permission_denied">USB 权限被拒绝</string>
     <string name="action_adb_shell">ADB 命令行</string>
@@ -61,6 +62,27 @@
     <string name="more_settings">更多设置 ▼</string>
     <string name="history_delete">删除</string>
     <string name="collapse_settings">收起设置 ▲</string>
+
+    <string name="device_manager">设备管理</string>
+    <string name="device_manager_title">设备管理</string>
+    <string name="label_device_selection">选择设备</string>
+    <string name="device_connect_new">连接到新设备</string>
+    <string name="device_manager_edit">管理已保存设备（重命名 / 删除）</string>
+    <string name="device_profile_created">已保存新设备：%1$s</string>
+    <string name="device_profile_active">当前设备：%1$s</string>
+    <string name="device_profile_none">未选择设备配置</string>
+    <string name="device_profile_add">新增设备</string>
+    <string name="device_profile_edit">编辑</string>
+    <string name="device_profile_save">保存</string>
+    <string name="device_profile_cancel">取消</string>
+    <string name="device_profile_use">选用</string>
+    <string name="device_profile_used">已切换设备：%1$s</string>
+    <string name="device_profile_name">设备名称</string>
+    <string name="device_profile_name_hint">例如：客厅电视</string>
+    <string name="device_profile_address_hint">例如：192.168.1.5:5555</string>
+    <string name="device_profile_empty">还没有保存的设备，点「新增设备」创建。</string>
+    <string name="device_profile_delete_confirm">确定删除设备「%1$s」？</string>
+    <string name="device_profile_name_required">请输入设备名称</string>
 
     <string name="resolution_auto">自动</string>
     <string name="resolution_auto_need_ip">输入远程 IP 以检测分辨率</string>

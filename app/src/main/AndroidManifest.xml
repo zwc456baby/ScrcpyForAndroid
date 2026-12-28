@@ -29,6 +29,10 @@
             android:exported="false" />
 
         <activity
+            android:name=".DeviceManagerActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".AdbShellActivity"
             android:exported="false" />
 

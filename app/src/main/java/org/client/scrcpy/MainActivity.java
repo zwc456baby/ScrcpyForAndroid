@@ -57,9 +57,11 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.client.scrcpy.model.DeviceProfile;
 import org.client.scrcpy.usb.AdbConnection;
 import org.client.scrcpy.usb.UsbAdb;
 import org.client.scrcpy.utils.AdbHelper;
+import org.client.scrcpy.utils.DeviceProfileStore;
 import org.client.scrcpy.utils.PreUtils;
 import org.client.scrcpy.utils.Progress;
 import org.client.scrcpy.utils.ResolutionHelper;
@@ -68,6 +70,7 @@ import org.client.scrcpy.utils.ThreadUtils;
 import org.client.scrcpy.utils.Util;
 import org.json.JSONArray;
 import org.json.JSONException;
+import org.json.JSONObject;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -139,6 +142,23 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
     private volatile boolean statusMonitorActive = false;
     private volatile int statusCheckGeneration = 0;
 
+    // Per-device profile state: active profile is the runtime source of truth;
+    // global preferences remain the default template for new profiles.
+    private static final int REQUEST_DEVICE_MANAGER = 1001;
+    private static final String DEVICE_SELECTION_USB_ID = "__usb__";
+    private static final String DEVICE_SELECTION_NEW_ID = "__new__";
+    private static final int DEVICE_SELECTION_USB = -1;
+    private static final int DEVICE_SELECTION_NEW = -2;
+    private static final int DEVICE_SELECTION_PROFILE = 0;
+    private boolean loadingProfile = false;
+    private boolean loadingDeviceSelector = false;
+    private int deviceSelectionMode = DEVICE_SELECTION_NEW;
+    private List<DeviceProfile> deviceProfiles = new ArrayList<>();
+    private List<String> deviceSelectorIds = new ArrayList<>();
+    private DeviceProfile activeProfile = null;
+    /** Address of the connection currently being established; committed only after success. */
+    private String pendingConnectionAddress = null;
+
     private final ServiceConnection serviceConnection = new ServiceConnection() {
         @Override
         public void onServiceConnected(ComponentName componentName, IBinder iBinder) {
@@ -151,7 +171,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
                 }
                 scrcpy.start(surface, Scrcpy.LOCAL_IP + ":" + Scrcpy.LOCAL_FORWART_PORT,
                         screenHeight, screenWidth, delayControl,
-                        PreUtils.get(MainActivity.this, Constant.AUDIO_FORWARD, true),
+                        getProfileOrPrefBoolean(Constant.AUDIO_FORWARD, true),
                         videoCodec);
                 ThreadUtils.workPost(() -> {
                     boolean success = AdbHelper.executeWithTimeout(() -> {
@@ -273,7 +293,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
         }
         if (headlessMode && first_time) {
             getAttributes();
-            connectScrcpyServer(PreUtils.get(this, Constant.CONTROL_REMOTE_ADDR, ""));
+            connectScrcpyServer(getTargetAddress());
         }
         if (headlessMode) {
             View scrollView = findViewById(R.id.main_scroll_view);
@@ -300,6 +320,23 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
         // outState.putBoolean("resumeScrcpy", resumeScrcpy);
         outState.putInt("screenHeight", screenHeight);
         outState.putInt("screenWidth", screenWidth);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_DEVICE_MANAGER) {
+            String id = null;
+            if (resultCode == RESULT_OK && data != null) {
+                id = data.getStringExtra(DeviceManagerActivity.EXTRA_SELECTED_PROFILE_ID);
+            }
+            // 取消、删除当前配置或选用新配置后，重新同步列表框与界面
+            String initialId = !TextUtils.isEmpty(id)
+                    ? id
+                    : (DeviceProfileStore.getActive(context) != null
+                        ? DeviceProfileStore.getActiveId(context) : DEVICE_SELECTION_NEW_ID);
+            refreshDeviceSelector(initialId);
+        }
     }
 
     @SuppressLint("SourceLockedOrientationActivity")
@@ -398,7 +435,21 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
             }
         });
 
-        get_saved_preferences();
+        refreshActiveProfile();
+        setupDeviceSelector();
+
+        View deviceManagerButton = findViewById(R.id.button_device_manager);
+        if (deviceManagerButton != null) {
+            deviceManagerButton.setOnClickListener(v -> {
+                DeviceProfile current = buildProfileFromCurrentUi();
+                Intent intent = new Intent(this, DeviceManagerActivity.class);
+                if (current != null) {
+                    intent.putExtra(DeviceManagerActivity.EXTRA_INITIAL_PROFILE,
+                            current.toJson().toString());
+                }
+                startActivityForResult(intent, REQUEST_DEVICE_MANAGER);
+            });
+        }
 
         EditText editText = findViewById(R.id.editText_server_host);
 
@@ -430,7 +481,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
             }
         });
 
-        startStatusMonitor();
+        // 状态监测由设备选择逻辑按当前模式启停
 
         // 无头模式，实际上要隐藏掉所有控件，否则会被显示出 ip 地址
         if (headlessMode) {
@@ -556,55 +607,369 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
 //    }
 
 
+    private void refreshActiveProfile() {
+        activeProfile = DeviceProfileStore.getActive(context);
+    }
+
+    private DeviceProfile activeProfile() {
+        return activeProfile;
+    }
+
+    private int getProfileOrPrefInt(String key, int def) {
+        if (activeProfile != null) {
+            switch (key) {
+                case Constant.PREFERENCE_SPINNER_RESOLUTION:
+                    return activeProfile.getResolutionIndex();
+                case Constant.PREFERENCE_SPINNER_BITRATE:
+                    return activeProfile.getBitrateIndex();
+                case Constant.PREFERENCE_SPINNER_DELAY:
+                    return activeProfile.getDelayIndex();
+                case Constant.PREFERENCE_SPINNER_CODEC:
+                    return activeProfile.getCodecIndex();
+                case Constant.PREFERENCE_SPINNER_FPS:
+                    return activeProfile.getFpsIndex();
+                default:
+                    break;
+            }
+        }
+        return PreUtils.get(context, key, def);
+    }
+
+    private boolean getProfileOrPrefBoolean(String key, boolean def) {
+        if (activeProfile != null) {
+            switch (key) {
+                case Constant.CONTROL_NO:
+                    return activeProfile.isViewingMode();
+                case Constant.CONTROL_NAV:
+                    return activeProfile.isBottomControl();
+                case Constant.AUDIO_FORWARD:
+                    return activeProfile.isAudioForward();
+                default:
+                    break;
+            }
+        }
+        return PreUtils.get(context, key, def);
+    }
+
+    private String getProfileOrPrefString(String key, String def) {
+        if (activeProfile != null) {
+            if (Constant.PREFERENCE_VIDEO_ENCODER.equals(key)) {
+                return activeProfile.getVideoEncoder();
+            }
+            if (Constant.CONTROL_REMOTE_ADDR.equals(key)) {
+                return activeProfile.getAddress();
+            }
+        }
+        return PreUtils.get(context, key, def);
+    }
+
+    private static void setProfileIndex(DeviceProfile profile, String key, int value) {
+        switch (key) {
+            case Constant.PREFERENCE_SPINNER_RESOLUTION:
+                profile.setResolutionIndex(value);
+                break;
+            case Constant.PREFERENCE_SPINNER_BITRATE:
+                profile.setBitrateIndex(value);
+                break;
+            case Constant.PREFERENCE_SPINNER_DELAY:
+                profile.setDelayIndex(value);
+                break;
+            case Constant.PREFERENCE_SPINNER_CODEC:
+                profile.setCodecIndex(value);
+                break;
+            case Constant.PREFERENCE_SPINNER_FPS:
+                profile.setFpsIndex(value);
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void saveProfileOrPrefInt(String key, int value) {
+        // Global keys stay in sync as the default template for newly created profiles.
+        PreUtils.put(context, key, value);
+        if (activeProfile != null) {
+            setProfileIndex(activeProfile, key, value);
+            DeviceProfileStore.upsert(context, activeProfile);
+        }
+    }
+
+    private void saveProfileOrPrefBoolean(String key, boolean value) {
+        PreUtils.put(context, key, value);
+        if (activeProfile != null) {
+            switch (key) {
+                case Constant.CONTROL_NO:
+                    activeProfile.setViewingMode(value);
+                    break;
+                case Constant.CONTROL_NAV:
+                    activeProfile.setBottomControl(value);
+                    break;
+                case Constant.AUDIO_FORWARD:
+                    activeProfile.setAudioForward(value);
+                    break;
+                default:
+                    break;
+            }
+            DeviceProfileStore.upsert(context, activeProfile);
+        }
+    }
+
+    private void saveProfileOrPrefString(String key, String value) {
+        PreUtils.put(context, key, value);
+        if (activeProfile != null) {
+            if (Constant.PREFERENCE_VIDEO_ENCODER.equals(key)) {
+                activeProfile.setVideoEncoder(value);
+            } else if (Constant.CONTROL_REMOTE_ADDR.equals(key)
+                    && !TextUtils.isEmpty(value) && !UsbShellCompat.isUsbSelection(value)) {
+                activeProfile.setAddress(value);
+            }
+            DeviceProfileStore.upsert(context, activeProfile);
+        }
+    }
+
+    private String getTargetAddress() {
+        if (activeProfile != null && !TextUtils.isEmpty(activeProfile.getAddress())) {
+            return activeProfile.getAddress();
+        }
+        return PreUtils.get(context, Constant.CONTROL_REMOTE_ADDR, "");
+    }
+
+    private static void updateBottomControlSwitchState(Switch viewingSwitch, Switch navSwitch) {
+        if (viewingSwitch.isChecked()) {
+            navSwitch.setClickable(false);
+            navSwitch.setTextColor(Color.GRAY);
+        } else {
+            navSwitch.setClickable(true);
+            navSwitch.setTextColor(Color.WHITE);
+        }
+    }
+
+    private void fillProfileFromCurrentUi(DeviceProfile profile) {
+        if (profile == null) {
+            return;
+        }
+        EditText hostEdit = findViewById(R.id.editText_server_host);
+        EditText encoderEdit = findViewById(R.id.editText_video_encoder);
+        Spinner resolution = findViewById(R.id.spinner_video_resolution);
+        Spinner bitrate = findViewById(R.id.spinner_video_bitrate);
+        Spinner delay = findViewById(R.id.delay_control_spinner);
+        Spinner codec = findViewById(R.id.spinner_video_codec);
+        Spinner fps = findViewById(R.id.spinner_video_fps);
+        Switch viewing = findViewById(R.id.switch0);
+        Switch nav = findViewById(R.id.switch1);
+        Switch audio = findViewById(R.id.switch_audio_enable);
+        if (hostEdit != null) {
+            String address = hostEdit.getText().toString().trim();
+            if (!UsbShellCompat.isUsbSelection(address)) {
+                profile.setAddress(address);
+            }
+        }
+        if (encoderEdit != null) {
+            profile.setVideoEncoder(encoderEdit.getText().toString().trim());
+        }
+        if (resolution != null) {
+            profile.setResolutionIndex(resolution.getSelectedItemPosition());
+        }
+        if (bitrate != null) {
+            profile.setBitrateIndex(bitrate.getSelectedItemPosition());
+        }
+        if (delay != null) {
+            profile.setDelayIndex(delay.getSelectedItemPosition());
+        }
+        if (codec != null) {
+            profile.setCodecIndex(codec.getSelectedItemPosition());
+        }
+        if (fps != null) {
+            profile.setFpsIndex(fps.getSelectedItemPosition());
+        }
+        if (viewing != null) {
+            profile.setViewingMode(viewing.isChecked());
+        }
+        if (nav != null) {
+            profile.setBottomControl(nav.isChecked());
+        }
+        if (audio != null) {
+            profile.setAudioForward(audio.isChecked());
+        }
+    }
+
+    private DeviceProfile buildProfileFromCurrentUi() {
+        DeviceProfile profile = activeProfile != null ? activeProfile : DeviceProfileStore.createFromDefaults(context);
+        fillProfileFromCurrentUi(profile);
+        return profile;
+    }
+
+    /** Populate the top device selector: USB, saved profiles, and "Connect to a New Device". */
+    private void setupDeviceSelector() {
+        Spinner selector = findViewById(R.id.spinner_device_selector);
+        if (selector == null) {
+            return;
+        }
+        selector.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                if (loadingDeviceSelector) {
+                    return;
+                }
+                applyDeviceSelection(position);
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
+        String initialId = DeviceProfileStore.getActiveId(context);
+        if (TextUtils.isEmpty(initialId) && getUsbAdbDeviceLabel() != null) {
+            initialId = DEVICE_SELECTION_USB_ID;
+        }
+        refreshDeviceSelector(initialId);
+    }
+
+    /** Rebuild the device selector list and select targetId (or "new" if not found). */
+    private void refreshDeviceSelector(String targetId) {
+        Spinner selector = findViewById(R.id.spinner_device_selector);
+        if (selector == null) {
+            return;
+        }
+        deviceProfiles = DeviceProfileStore.load(context);
+        List<String> labels = new ArrayList<>();
+        deviceSelectorIds = new ArrayList<>();
+        labels.add(getString(R.string.action_start_usb));
+        deviceSelectorIds.add(DEVICE_SELECTION_USB_ID);
+        for (DeviceProfile profile : deviceProfiles) {
+            // Show only the profile name. Auto-created profiles are named by IP (without port),
+            // so they naturally display their IP; renamed profiles show just their custom name.
+            labels.add(profile.getDisplayName());
+            deviceSelectorIds.add(profile.getId());
+        }
+        labels.add(getString(R.string.device_connect_new));
+        deviceSelectorIds.add(DEVICE_SELECTION_NEW_ID);
+
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_item, labels);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        loadingDeviceSelector = true;
+        try {
+            selector.setAdapter(adapter);
+            int position = targetId == null ? -1 : deviceSelectorIds.indexOf(targetId);
+            if (position < 0) {
+                position = deviceSelectorIds.size() - 1;
+            }
+            selector.setSelection(position);
+            applyDeviceSelection(position);
+        } finally {
+            loadingDeviceSelector = false;
+        }
+    }
+
+    private void applyDeviceSelection(int position) {
+        if (position < 0 || position >= deviceSelectorIds.size()) {
+            return;
+        }
+        String selectionId = deviceSelectorIds.get(position);
+        if (DEVICE_SELECTION_USB_ID.equals(selectionId)) {
+            deviceSelectionMode = DEVICE_SELECTION_USB;
+            activeProfile = null;
+            DeviceProfileStore.setActiveId(context, "");
+            setConnectionSettingsVisible(false);
+            EditText hostEdit = findViewById(R.id.editText_server_host);
+            if (hostEdit != null) {
+                String usbLabel = getUsbAdbDeviceLabel();
+                hostEdit.setText(usbLabel != null
+                        ? usbLabel
+                        : UsbShellCompat.USB_PREFIX + getString(R.string.action_start_usb));
+            }
+            stopStatusMonitor();
+        } else if (DEVICE_SELECTION_NEW_ID.equals(selectionId)) {
+            deviceSelectionMode = DEVICE_SELECTION_NEW;
+            activeProfile = null;
+            DeviceProfileStore.setActiveId(context, "");
+            setConnectionSettingsVisible(true);
+            get_saved_preferences();
+            startStatusMonitor();
+        } else {
+            deviceSelectionMode = DEVICE_SELECTION_PROFILE;
+            DeviceProfileStore.setActiveId(context, selectionId);
+            refreshActiveProfile();
+            setConnectionSettingsVisible(true);
+            get_saved_preferences();
+            startStatusMonitor();
+        }
+    }
+
+    private void setConnectionSettingsVisible(boolean visible) {
+        View settings = findViewById(R.id.layout_connection_settings);
+        if (settings != null) {
+            settings.setVisibility(visible ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    /** Save current UI configuration into the selected device, or create a new one named by IP. */
+    private void commitDeviceConfiguration(String address) {
+        boolean usb = UsbShellCompat.isUsbSelection(address);
+        if (deviceSelectionMode == DEVICE_SELECTION_PROFILE && activeProfile != null) {
+            fillProfileFromCurrentUi(activeProfile);
+            if (!TextUtils.isEmpty(address) && !usb) {
+                activeProfile.setAddress(address);
+            }
+            DeviceProfileStore.upsert(context, activeProfile);
+        } else if (deviceSelectionMode == DEVICE_SELECTION_NEW
+                && !TextUtils.isEmpty(address) && !usb) {
+            DeviceProfile profile = new DeviceProfile();
+            profile.setName(DeviceProfile.hostOf(address));
+            fillProfileFromCurrentUi(profile);
+            profile.setAddress(address);
+            DeviceProfileStore.upsert(context, profile);
+            DeviceProfileStore.setActiveId(context, profile.getId());
+            activeProfile = profile;
+            deviceSelectionMode = DEVICE_SELECTION_PROFILE;
+            refreshDeviceSelector(profile.getId());
+            Toast.makeText(context, getString(R.string.device_profile_created,
+                    profile.getDisplayName()), Toast.LENGTH_SHORT).show();
+        }
+    }
+
     public void get_saved_preferences() {
         EditText editTextServerHost = findViewById(R.id.editText_server_host);
         Switch aSwitch0 = findViewById(R.id.switch0);
         Switch aSwitch1 = findViewById(R.id.switch1);
         Switch audioForwardSwitch = findViewById(R.id.switch_audio_enable);
-        String historySpServerAdr = PreUtils.get(context, Constant.CONTROL_REMOTE_ADDR, "");
-        if (TextUtils.isEmpty(historySpServerAdr)) {
-            String[] historyList = getHistoryList();
-            if (historyList.length > 0) {
-                editTextServerHost.setText(historyList[0]);
+        loadingProfile = true;
+        try {
+            String historySpServerAdr = getProfileOrPrefString(Constant.CONTROL_REMOTE_ADDR, "");
+            if (TextUtils.isEmpty(historySpServerAdr)) {
+                String[] historyList = getHistoryList();
+                if (historyList.length > 0) {
+                    editTextServerHost.setText(historyList[0]);
+                }
+            } else {
+                editTextServerHost.setText(historySpServerAdr);
             }
-        } else {
-            editTextServerHost.setText(historySpServerAdr);
-        }
-        // 若检测到 USB 设备，则默认预选 USB 连接（显示 adb devices 中的名称）
-        String usbLabel = getUsbAdbDeviceLabel();
-        if (usbLabel != null) {
-            editTextServerHost.setText(usbLabel);
-        }
-        aSwitch0.setChecked(PreUtils.get(context, Constant.CONTROL_NO, false));
-        aSwitch1.setChecked(PreUtils.get(context, Constant.CONTROL_NAV, false));
-        audioForwardSwitch.setChecked(PreUtils.get(context, Constant.AUDIO_FORWARD, true));
+            aSwitch0.setChecked(getProfileOrPrefBoolean(Constant.CONTROL_NO, false));
+            aSwitch1.setChecked(getProfileOrPrefBoolean(Constant.CONTROL_NAV, false));
+            audioForwardSwitch.setChecked(getProfileOrPrefBoolean(Constant.AUDIO_FORWARD, true));
 
-        setSpinner(R.array.options_bitrate_keys, R.id.spinner_video_bitrate, Constant.PREFERENCE_SPINNER_BITRATE);
-        setSpinner(R.array.options_codec_keys, R.id.spinner_video_codec, Constant.PREFERENCE_SPINNER_CODEC);
-        setSpinner(R.array.options_fps_keys, R.id.spinner_video_fps, Constant.PREFERENCE_SPINNER_FPS);
-        setSpinner(R.array.options_delay_keys, R.id.delay_control_spinner, Constant.PREFERENCE_SPINNER_DELAY);
-        setupResolutionSpinner();
+            setSpinner(R.array.options_bitrate_keys, R.id.spinner_video_bitrate, Constant.PREFERENCE_SPINNER_BITRATE);
+            setSpinner(R.array.options_codec_keys, R.id.spinner_video_codec, Constant.PREFERENCE_SPINNER_CODEC);
+            setSpinner(R.array.options_fps_keys, R.id.spinner_video_fps, Constant.PREFERENCE_SPINNER_FPS);
+            setSpinner(R.array.options_delay_keys, R.id.delay_control_spinner, Constant.PREFERENCE_SPINNER_DELAY);
+            setupResolutionSpinner();
 
-        EditText encoderEdit = findViewById(R.id.editText_video_encoder);
-        encoderEdit.setText(PreUtils.get(context, Constant.PREFERENCE_VIDEO_ENCODER, ""));
-
-        if (aSwitch0.isChecked()) {
-            aSwitch1.setClickable(false);
-            aSwitch1.setTextColor(Color.GRAY);
-            // aSwitch1.setVisibility(View.GONE);
+            EditText encoderEdit = findViewById(R.id.editText_video_encoder);
+            encoderEdit.setText(getProfileOrPrefString(Constant.PREFERENCE_VIDEO_ENCODER, ""));
+            updateBottomControlSwitchState(aSwitch0, aSwitch1);
+        } finally {
+            loadingProfile = false;
         }
 
         aSwitch0.setOnClickListener(v -> {
-            if (aSwitch0.isChecked()) {
-                aSwitch1.setClickable(false);
-                aSwitch1.setTextColor(Color.GRAY);
-                // aSwitch1.setVisibility(View.GONE);
-            } else {
-                aSwitch1.setClickable(true);
-                aSwitch1.setTextColor(Color.WHITE);
-                // aSwitch1.setVisibility(View.VISIBLE);
-            }
+            saveProfileOrPrefBoolean(Constant.CONTROL_NO, aSwitch0.isChecked());
+            updateBottomControlSwitchState(aSwitch0, aSwitch1);
         });
+        aSwitch1.setOnClickListener(v ->
+                saveProfileOrPrefBoolean(Constant.CONTROL_NAV, aSwitch1.isChecked()));
+        audioForwardSwitch.setOnClickListener(v ->
+                saveProfileOrPrefBoolean(Constant.AUDIO_FORWARD, audioForwardSwitch.isChecked()));
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -624,8 +989,8 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
         }
         float this_dev_height = linearLayout.getHeight();
         float this_dev_width = linearLayout.getWidth();
-        if (PreUtils.get(context, Constant.CONTROL_NAV, false) &&
-                !PreUtils.get(context, Constant.CONTROL_NO, false)) {
+        if (getProfileOrPrefBoolean(Constant.CONTROL_NAV, false) &&
+                !getProfileOrPrefBoolean(Constant.CONTROL_NO, false)) {
             if (landscape) {
                 this_dev_width = this_dev_width - 96;
             } else {                                                 //100 is the height of nav bar but need multiples of 8.
@@ -636,7 +1001,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
         int remoteW = remote[0];
         int remoteH = remote[1];
         if (remoteW <= 0 || remoteH <= 0 || this_dev_width <= 0 || this_dev_height <= 0) {
-            if (!PreUtils.get(context, Constant.CONTROL_NO, false)) {
+            if (!getProfileOrPrefBoolean(Constant.CONTROL_NO, false)) {
                 surfaceView.setOnTouchListener((view, event) ->
                         scrcpy.touchevent(event, landscape, surfaceView.getWidth(), surfaceView.getHeight()));
             }
@@ -653,13 +1018,13 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
                 + " into " + (int) this_dev_width + "x" + (int) this_dev_height
                 + " content=" + contentW + "x" + contentH
                 + " pad=" + padH + "," + padV);
-        if (!PreUtils.get(context, Constant.CONTROL_NO, false)) {
+        if (!getProfileOrPrefBoolean(Constant.CONTROL_NO, false)) {
             // Log.i("Screen", "setOnTouchListener: " + surfaceView.getWidth() + "x" + surfaceView.getHeight());
             surfaceView.setOnTouchListener((view, event) -> scrcpy.touchevent(event, landscape, surfaceView.getWidth(), surfaceView.getHeight()));
         }
 
-        if (PreUtils.get(context, Constant.CONTROL_NAV, false) &&
-                !PreUtils.get(context, Constant.CONTROL_NO, false)) {
+        if (getProfileOrPrefBoolean(Constant.CONTROL_NAV, false) &&
+                !getProfileOrPrefBoolean(Constant.CONTROL_NO, false)) {
             final View backButton = findViewById(R.id.back_button);
             final View homeButton = findViewById(R.id.home_button);
             final View appswitchButton = findViewById(R.id.appswitch_button);
@@ -689,15 +1054,19 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
         spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                PreUtils.put(context, preferenceId, position);
+                if (!loadingProfile) {
+                    saveProfileOrPrefInt(preferenceId, position);
+                }
             }
 
             @Override
             public void onNothingSelected(AdapterView<?> parent) {
-                PreUtils.put(context, preferenceId, 0);
+                if (!loadingProfile) {
+                    saveProfileOrPrefInt(preferenceId, 0);
+                }
             }
         });
-        int selection = PreUtils.get(context, preferenceId, 0);
+        int selection = getProfileOrPrefInt(preferenceId, 0);
         if (selection < arrayAdapter.getCount()) {
             spinner.setSelection(selection);
         } else {
@@ -710,16 +1079,20 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
         spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                PreUtils.put(context, Constant.PREFERENCE_SPINNER_RESOLUTION, position);
+                if (!loadingProfile) {
+                    saveProfileOrPrefInt(Constant.PREFERENCE_SPINNER_RESOLUTION, position);
+                }
                 updateResolutionPreview();
             }
 
             @Override
             public void onNothingSelected(AdapterView<?> parent) {
-                PreUtils.put(context, Constant.PREFERENCE_SPINNER_RESOLUTION, 0);
+                if (!loadingProfile) {
+                    saveProfileOrPrefInt(Constant.PREFERENCE_SPINNER_RESOLUTION, 0);
+                }
             }
         });
-        int selection = PreUtils.get(context, Constant.PREFERENCE_SPINNER_RESOLUTION, 0);
+        int selection = getProfileOrPrefInt(Constant.PREFERENCE_SPINNER_RESOLUTION, 0);
         if (selection < spinner.getCount()) {
             spinner.setSelection(selection);
         } else {
@@ -982,8 +1355,8 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
         if (nav_bar == null) {
             return;
         }
-        if (PreUtils.get(context, Constant.CONTROL_NAV, false) &&
-                !PreUtils.get(context, Constant.CONTROL_NO, false)) {
+        if (getProfileOrPrefBoolean(Constant.CONTROL_NAV, false) &&
+                !getProfileOrPrefBoolean(Constant.CONTROL_NO, false)) {
             nav_bar.setVisibility(LinearLayout.VISIBLE);
         } else {
             nav_bar.setVisibility(LinearLayout.GONE);
@@ -1130,7 +1503,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
         if (resumeScrcpy) {
             if (!serviceBound) {
                 resumeScrcpy = false;
-                connectScrcpyServer(PreUtils.get(context, Constant.CONTROL_REMOTE_ADDR, ""));
+                connectScrcpyServer(getTargetAddress());
             }
         }
     }
@@ -1167,7 +1540,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
             }
         } catch (Exception ignored) {
         }
-        if (first_time) {
+        if (first_time && deviceSelectionMode != DEVICE_SELECTION_USB) {
             startStatusMonitor();
         }
         if (!first_time && !result_of_Rotation) {
@@ -1317,6 +1690,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
 
     private void connectScrcpyServer(String serverAdr) {
         if (!TextUtils.isEmpty(serverAdr)) {
+            pendingConnectionAddress = serverAdr;
             saveHistory(serverAdr);  // 保存到历史记录
             String[] serverInfo = Util.getServerHostAndPort(serverAdr);
             String serverHost = serverInfo[0];
@@ -1340,7 +1714,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
                 options.setMaxSize(Math.max(screenHeight, screenWidth));
                 options.setBitRate(videoBitrate);
                 options.setTunnelForward(true);
-                options.setEnableAudioForward(PreUtils.get(context, Constant.AUDIO_FORWARD, true));
+                options.setEnableAudioForward(getProfileOrPrefBoolean(Constant.AUDIO_FORWARD, true));
                 options.setVideoCodec(videoCodec);
                 options.setVideoEncoder(videoEncoder);
                 options.setFrameRate(videoFrameRate);
@@ -1528,6 +1902,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
     }
 
     private void connectViaUsb() {
+        pendingConnectionAddress = null;
         if (usbManager == null) {
             usbManager = (UsbManager) getSystemService(Context.USB_SERVICE);
         }
@@ -1576,7 +1951,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
                 adb = UsbAdb.connect(context, usbManager, device);
                 adb.startServerAndForward(jar, Scrcpy.LOCAL_FORWART_PORT, Scrcpy.LOCAL_IP,
                         videoBitrate, Math.max(screenHeight, screenWidth),
-                        PreUtils.get(context, Constant.AUDIO_FORWARD, true));
+                        getProfileOrPrefBoolean(Constant.AUDIO_FORWARD, true));
                 usbAdb = adb;
                 adb = null;  // 所有权已转移给 usbAdb，防止 catch 误关
                 ThreadUtils.post(() -> {
@@ -1613,6 +1988,12 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
      * 连接成功了，而且成功的显示了画面出来
      */
     protected void connectSuccessExt() {
+        // 仅在连接成功后保存设备配置：新建设备以 IP 命名，或写回当前选中的设备。
+        String connectedAddress = pendingConnectionAddress;
+        pendingConnectionAddress = null;
+        if (!TextUtils.isEmpty(connectedAddress)) {
+            commitDeviceConfiguration(connectedAddress);
+        }
         Dialog.closeDialogs();
         if (autoResolutionEnabled && resolutionLimitSource != null) {
             Toast.makeText(context, formatActiveStreamResolutionMessage(), Toast.LENGTH_LONG).show();
@@ -1644,7 +2025,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
                 Dialog.displayDialog(this, getString(R.string.connect_faild),
                         getString(R.string.connect_faild_ask), () -> {
                             // 重试连接
-                            connectScrcpyServer(PreUtils.get(context, Constant.CONTROL_REMOTE_ADDR, ""));
+                            connectScrcpyServer(getTargetAddress());
                         }, () -> {
                             // 取消重试
                             finishAndRemoveTask();
