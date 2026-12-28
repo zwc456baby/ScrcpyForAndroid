@@ -156,6 +156,8 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
     private List<DeviceProfile> deviceProfiles = new ArrayList<>();
     private List<String> deviceSelectorIds = new ArrayList<>();
     private DeviceProfile activeProfile = null;
+    /** Address of the connection currently being established; committed only after success. */
+    private String pendingConnectionAddress = null;
 
     private final ServiceConnection serviceConnection = new ServiceConnection() {
         @Override
@@ -1222,10 +1224,6 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
         delayControl = getResources().getIntArray(R.array.options_delay_values)[delayControlSpinner.getSelectedItemPosition()];
         videoEncoder = encoderEdit.getText() == null ? "" : encoderEdit.getText().toString().trim();
         PreUtils.put(context, Constant.PREFERENCE_VIDEO_ENCODER, videoEncoder);
-
-        // 点击连接时按当前选择模式保存：写入现有设备，或以 IP 命名新建设备。
-        // 全局偏好始终同步为「新建设备配置的默认模板」。
-        commitDeviceConfiguration(serverAdr);
     }
 
     private String[] getHistoryList() {
@@ -1692,6 +1690,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
 
     private void connectScrcpyServer(String serverAdr) {
         if (!TextUtils.isEmpty(serverAdr)) {
+            pendingConnectionAddress = serverAdr;
             saveHistory(serverAdr);  // 保存到历史记录
             String[] serverInfo = Util.getServerHostAndPort(serverAdr);
             String serverHost = serverInfo[0];
@@ -1903,6 +1902,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
     }
 
     private void connectViaUsb() {
+        pendingConnectionAddress = null;
         if (usbManager == null) {
             usbManager = (UsbManager) getSystemService(Context.USB_SERVICE);
         }
@@ -1988,6 +1988,12 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
      * 连接成功了，而且成功的显示了画面出来
      */
     protected void connectSuccessExt() {
+        // 仅在连接成功后保存设备配置：新建设备以 IP 命名，或写回当前选中的设备。
+        String connectedAddress = pendingConnectionAddress;
+        pendingConnectionAddress = null;
+        if (!TextUtils.isEmpty(connectedAddress)) {
+            commitDeviceConfiguration(connectedAddress);
+        }
         Dialog.closeDialogs();
         if (autoResolutionEnabled && resolutionLimitSource != null) {
             Toast.makeText(context, formatActiveStreamResolutionMessage(), Toast.LENGTH_LONG).show();
