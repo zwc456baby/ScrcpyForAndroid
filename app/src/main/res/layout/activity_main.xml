@@ -48,11 +48,62 @@
             android:orientation="vertical"
             tools:context=".MainActivity">
 
+            <!-- 设备选择列表框：串口 / 已保存设备 / 连接到新设备 -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginLeft="10dp"
                 android:layout_marginTop="5dp"
+                android:layout_marginRight="10dp"
+                android:background="@color/btn_color_nomal"
+                android:orientation="vertical"
+                android:paddingLeft="10dp"
+                android:paddingTop="5dp"
+                android:paddingRight="10dp"
+                android:paddingBottom="8dp">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/label_device_selection"
+                    android:textAppearance="@android:style/TextAppearance"
+                    android:textColor="@color/white"
+                    android:textSize="16sp" />
+
+                <Spinner
+                    android:id="@+id/spinner_device_selector"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginLeft="20dp"
+                    android:layout_marginRight="20dp"
+                    android:minHeight="48dp"
+                    tools:ignore="DuplicateSpeakableTextCheck" />
+
+                <TextView
+                    android:id="@+id/button_device_manager"
+                    android:layout_width="match_parent"
+                    android:layout_height="36dp"
+                    android:gravity="center"
+                    android:text="@string/device_manager_edit"
+                    android:textColor="#A8C8E8"
+                    android:textSize="13sp" />
+
+            </LinearLayout>
+
+            <!-- 非串口模式下显示的连接配置项 -->
+            <LinearLayout
+                android:id="@+id/layout_connection_settings"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone"
+                tools:visibility="visible">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="10dp"
+                android:layout_marginTop="10dp"
                 android:layout_marginRight="10dp"
                 android:background="@color/btn_color_nomal"
                 android:orientation="vertical"
@@ -425,29 +476,7 @@
 
             </LinearLayout>
 
-            <Button
-                android:id="@+id/button_device_manager"
-                android:layout_width="match_parent"
-                android:layout_height="50dp"
-                android:layout_marginLeft="10dp"
-                android:layout_marginTop="10dp"
-                android:layout_marginRight="10dp"
-                android:background="@drawable/btn_selector"
-                android:text="@string/device_manager"
-                android:textColor="@color/white"
-                android:textSize="15sp" />
-
-            <TextView
-                android:id="@+id/text_active_profile"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginLeft="10dp"
-                android:layout_marginTop="4dp"
-                android:layout_marginRight="10dp"
-                android:gravity="center"
-                android:text="@string/device_profile_none"
-                android:textColor="#A8C8E8"
-                android:textSize="13sp" />
+            </LinearLayout>
 
             <Button
                 android:id="@+id/button_start"

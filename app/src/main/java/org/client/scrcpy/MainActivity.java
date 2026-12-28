@@ -145,7 +145,16 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
     // Per-device profile state: active profile is the runtime source of truth;
     // global preferences remain the default template for new profiles.
     private static final int REQUEST_DEVICE_MANAGER = 1001;
+    private static final String DEVICE_SELECTION_USB_ID = "__usb__";
+    private static final String DEVICE_SELECTION_NEW_ID = "__new__";
+    private static final int DEVICE_SELECTION_USB = -1;
+    private static final int DEVICE_SELECTION_NEW = -2;
+    private static final int DEVICE_SELECTION_PROFILE = 0;
     private boolean loadingProfile = false;
+    private boolean loadingDeviceSelector = false;
+    private int deviceSelectionMode = DEVICE_SELECTION_NEW;
+    private List<DeviceProfile> deviceProfiles = new ArrayList<>();
+    private List<String> deviceSelectorIds = new ArrayList<>();
     private DeviceProfile activeProfile = null;
 
     private final ServiceConnection serviceConnection = new ServiceConnection() {
@@ -315,22 +324,16 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQUEST_DEVICE_MANAGER) {
+            String id = null;
             if (resultCode == RESULT_OK && data != null) {
-                String id = data.getStringExtra(DeviceManagerActivity.EXTRA_SELECTED_PROFILE_ID);
-                if (!TextUtils.isEmpty(id)) {
-                    DeviceProfileStore.setActiveId(context, id);
-                    refreshActiveProfile();
-                    get_saved_preferences();
-                    if (activeProfile != null) {
-                        Toast.makeText(context, getString(R.string.device_profile_used,
-                                activeProfile.getDisplayName()), Toast.LENGTH_SHORT).show();
-                    }
-                    return;
-                }
+                id = data.getStringExtra(DeviceManagerActivity.EXTRA_SELECTED_PROFILE_ID);
             }
-            // 取消或删除当前配置后返回时，重新同步界面与已存储状态
-            refreshActiveProfile();
-            get_saved_preferences();
+            // 取消、删除当前配置或选用新配置后，重新同步列表框与界面
+            String initialId = !TextUtils.isEmpty(id)
+                    ? id
+                    : (DeviceProfileStore.getActive(context) != null
+                        ? DeviceProfileStore.getActiveId(context) : DEVICE_SELECTION_NEW_ID);
+            refreshDeviceSelector(initialId);
         }
     }
 
@@ -431,9 +434,9 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
         });
 
         refreshActiveProfile();
-        get_saved_preferences();
+        setupDeviceSelector();
 
-        Button deviceManagerButton = findViewById(R.id.button_device_manager);
+        View deviceManagerButton = findViewById(R.id.button_device_manager);
         if (deviceManagerButton != null) {
             deviceManagerButton.setOnClickListener(v -> {
                 DeviceProfile current = buildProfileFromCurrentUi();
@@ -456,7 +459,6 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
 
         editText.setOnFocusChangeListener((v, hasFocus) -> {
             if (!hasFocus) {
-                maybeAutoMatchProfile();
                 updateResolutionPreview();
             }
         });
@@ -477,7 +479,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
             }
         });
 
-        startStatusMonitor();
+        // 状态监测由设备选择逻辑按当前模式启停
 
         // 无头模式，实际上要隐藏掉所有控件，否则会被显示出 ip 地址
         if (headlessMode) {
@@ -539,8 +541,6 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
                     } else {
                         startStatusMonitor();
                     }
-                } else {
-                    maybeAutoMatchProfile();
                 }
             }
         });
@@ -732,19 +732,6 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
         return PreUtils.get(context, Constant.CONTROL_REMOTE_ADDR, "");
     }
 
-    private void updateActiveProfileIndicator() {
-        TextView indicator = findViewById(R.id.text_active_profile);
-        if (indicator == null) {
-            return;
-        }
-        if (activeProfile != null) {
-            indicator.setText(getString(R.string.device_profile_active,
-                    activeProfile.getDisplayName()));
-        } else {
-            indicator.setText(R.string.device_profile_none);
-        }
-    }
-
     private static void updateBottomControlSwitchState(Switch viewingSwitch, Switch navSwitch) {
         if (viewingSwitch.isChecked()) {
             navSwitch.setClickable(false);
@@ -755,8 +742,10 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
         }
     }
 
-    private DeviceProfile buildProfileFromCurrentUi() {
-        DeviceProfile profile = activeProfile != null ? activeProfile : DeviceProfileStore.createFromDefaults(context);
+    private void fillProfileFromCurrentUi(DeviceProfile profile) {
+        if (profile == null) {
+            return;
+        }
         EditText hostEdit = findViewById(R.id.editText_server_host);
         EditText encoderEdit = findViewById(R.id.editText_video_encoder);
         Spinner resolution = findViewById(R.id.spinner_video_resolution);
@@ -768,7 +757,10 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
         Switch nav = findViewById(R.id.switch1);
         Switch audio = findViewById(R.id.switch_audio_enable);
         if (hostEdit != null) {
-            profile.setAddress(hostEdit.getText().toString().trim());
+            String address = hostEdit.getText().toString().trim();
+            if (!UsbShellCompat.isUsbSelection(address)) {
+                profile.setAddress(address);
+            }
         }
         if (encoderEdit != null) {
             profile.setVideoEncoder(encoderEdit.getText().toString().trim());
@@ -797,22 +789,144 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
         if (audio != null) {
             profile.setAudioForward(audio.isChecked());
         }
+    }
+
+    private DeviceProfile buildProfileFromCurrentUi() {
+        DeviceProfile profile = activeProfile != null ? activeProfile : DeviceProfileStore.createFromDefaults(context);
+        fillProfileFromCurrentUi(profile);
         return profile;
     }
 
-    private void maybeAutoMatchProfile() {
-        EditText hostEdit = findViewById(R.id.editText_server_host);
-        if (hostEdit == null || loadingProfile) {
+    /** Populate the top device selector: USB, saved profiles, and "Connect to a New Device". */
+    private void setupDeviceSelector() {
+        Spinner selector = findViewById(R.id.spinner_device_selector);
+        if (selector == null) {
             return;
         }
-        String address = hostEdit.getText().toString().trim();
-        DeviceProfile matched = DeviceProfileStore.findByAddress(context, address);
-        if (matched != null && (activeProfile == null || !matched.getId().equals(activeProfile.getId()))) {
-            DeviceProfileStore.setActiveId(context, matched.getId());
-            refreshActiveProfile();
+        selector.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                if (loadingDeviceSelector) {
+                    return;
+                }
+                applyDeviceSelection(position);
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
+        String initialId = DeviceProfileStore.getActiveId(context);
+        if (TextUtils.isEmpty(initialId) && getUsbAdbDeviceLabel() != null) {
+            initialId = DEVICE_SELECTION_USB_ID;
+        }
+        refreshDeviceSelector(initialId);
+    }
+
+    /** Rebuild the device selector list and select targetId (or "new" if not found). */
+    private void refreshDeviceSelector(String targetId) {
+        Spinner selector = findViewById(R.id.spinner_device_selector);
+        if (selector == null) {
+            return;
+        }
+        deviceProfiles = DeviceProfileStore.load(context);
+        List<String> labels = new ArrayList<>();
+        deviceSelectorIds = new ArrayList<>();
+        labels.add(getString(R.string.action_start_usb));
+        deviceSelectorIds.add(DEVICE_SELECTION_USB_ID);
+        for (DeviceProfile profile : deviceProfiles) {
+            String label = profile.getDisplayName();
+            if (!TextUtils.isEmpty(profile.getAddress())
+                    && !profile.getAddress().equals(profile.getDisplayName())) {
+                label = label + " (" + profile.getAddress() + ")";
+            }
+            labels.add(label);
+            deviceSelectorIds.add(profile.getId());
+        }
+        labels.add(getString(R.string.device_connect_new));
+        deviceSelectorIds.add(DEVICE_SELECTION_NEW_ID);
+
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_item, labels);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        loadingDeviceSelector = true;
+        try {
+            selector.setAdapter(adapter);
+            int position = targetId == null ? -1 : deviceSelectorIds.indexOf(targetId);
+            if (position < 0) {
+                position = deviceSelectorIds.size() - 1;
+            }
+            selector.setSelection(position);
+            applyDeviceSelection(position);
+        } finally {
+            loadingDeviceSelector = false;
+        }
+    }
+
+    private void applyDeviceSelection(int position) {
+        if (position < 0 || position >= deviceSelectorIds.size()) {
+            return;
+        }
+        String selectionId = deviceSelectorIds.get(position);
+        if (DEVICE_SELECTION_USB_ID.equals(selectionId)) {
+            deviceSelectionMode = DEVICE_SELECTION_USB;
+            activeProfile = null;
+            DeviceProfileStore.setActiveId(context, "");
+            setConnectionSettingsVisible(false);
+            EditText hostEdit = findViewById(R.id.editText_server_host);
+            if (hostEdit != null) {
+                String usbLabel = getUsbAdbDeviceLabel();
+                hostEdit.setText(usbLabel != null
+                        ? usbLabel
+                        : UsbShellCompat.USB_PREFIX + getString(R.string.action_start_usb));
+            }
+            stopStatusMonitor();
+        } else if (DEVICE_SELECTION_NEW_ID.equals(selectionId)) {
+            deviceSelectionMode = DEVICE_SELECTION_NEW;
+            activeProfile = null;
+            DeviceProfileStore.setActiveId(context, "");
+            setConnectionSettingsVisible(true);
             get_saved_preferences();
-            Toast.makeText(context, getString(R.string.device_profile_used,
-                    matched.getDisplayName()), Toast.LENGTH_SHORT).show();
+            startStatusMonitor();
+        } else {
+            deviceSelectionMode = DEVICE_SELECTION_PROFILE;
+            DeviceProfileStore.setActiveId(context, selectionId);
+            refreshActiveProfile();
+            setConnectionSettingsVisible(true);
+            get_saved_preferences();
+            startStatusMonitor();
+        }
+    }
+
+    private void setConnectionSettingsVisible(boolean visible) {
+        View settings = findViewById(R.id.layout_connection_settings);
+        if (settings != null) {
+            settings.setVisibility(visible ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    /** Save current UI configuration into the selected device, or create a new one named by IP. */
+    private void commitDeviceConfiguration(String address) {
+        boolean usb = UsbShellCompat.isUsbSelection(address);
+        if (deviceSelectionMode == DEVICE_SELECTION_PROFILE && activeProfile != null) {
+            fillProfileFromCurrentUi(activeProfile);
+            if (!TextUtils.isEmpty(address) && !usb) {
+                activeProfile.setAddress(address);
+            }
+            DeviceProfileStore.upsert(context, activeProfile);
+        } else if (deviceSelectionMode == DEVICE_SELECTION_NEW
+                && !TextUtils.isEmpty(address) && !usb) {
+            DeviceProfile profile = new DeviceProfile();
+            profile.setName(DeviceProfile.hostOf(address));
+            fillProfileFromCurrentUi(profile);
+            profile.setAddress(address);
+            DeviceProfileStore.upsert(context, profile);
+            DeviceProfileStore.setActiveId(context, profile.getId());
+            activeProfile = profile;
+            deviceSelectionMode = DEVICE_SELECTION_PROFILE;
+            refreshDeviceSelector(profile.getId());
+            Toast.makeText(context, getString(R.string.device_profile_created,
+                    profile.getDisplayName()), Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -832,12 +946,6 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
             } else {
                 editTextServerHost.setText(historySpServerAdr);
             }
-            // 未选用设备配置时，若检测到 USB 设备则默认预选 USB 连接；
-            // 已选用配置时保留该配置的地址，避免被 USB 覆盖。
-            String usbLabel = getUsbAdbDeviceLabel();
-            if (usbLabel != null && activeProfile == null) {
-                editTextServerHost.setText(usbLabel);
-            }
             aSwitch0.setChecked(getProfileOrPrefBoolean(Constant.CONTROL_NO, false));
             aSwitch1.setChecked(getProfileOrPrefBoolean(Constant.CONTROL_NAV, false));
             audioForwardSwitch.setChecked(getProfileOrPrefBoolean(Constant.AUDIO_FORWARD, true));
@@ -851,7 +959,6 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
             EditText encoderEdit = findViewById(R.id.editText_video_encoder);
             encoderEdit.setText(getProfileOrPrefString(Constant.PREFERENCE_VIDEO_ENCODER, ""));
             updateBottomControlSwitchState(aSwitch0, aSwitch1);
-            updateActiveProfileIndicator();
         } finally {
             loadingProfile = false;
         }
@@ -1119,24 +1226,9 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
         videoEncoder = encoderEdit.getText() == null ? "" : encoderEdit.getText().toString().trim();
         PreUtils.put(context, Constant.PREFERENCE_VIDEO_ENCODER, videoEncoder);
 
-        // 当前设备配置是运行时的权威数据源；同时把界面状态写回该配置，
-        // 全局偏好保持为「新建设备配置的默认模板」。
-        if (activeProfile != null) {
-            if (!TextUtils.isEmpty(serverAdr) && !UsbShellCompat.isUsbSelection(serverAdr)) {
-                activeProfile.setAddress(serverAdr);
-            }
-            activeProfile.setResolutionIndex(videoResolutionSpinner.getSelectedItemPosition());
-            activeProfile.setBitrateIndex(videoBitrateSpinner.getSelectedItemPosition());
-            activeProfile.setDelayIndex(delayControlSpinner.getSelectedItemPosition());
-            activeProfile.setCodecIndex(videoCodecSpinner.getSelectedItemPosition());
-            activeProfile.setFpsIndex(videoFpsSpinner.getSelectedItemPosition());
-            activeProfile.setVideoEncoder(videoEncoder);
-            activeProfile.setViewingMode(a_Switch0.isChecked());
-            activeProfile.setBottomControl(a_Switch1.isChecked());
-            activeProfile.setAudioForward(audioEnableSwitch.isChecked());
-            DeviceProfileStore.upsert(context, activeProfile);
-        }
-        updateActiveProfileIndicator();
+        // 点击连接时按当前选择模式保存：写入现有设备，或以 IP 命名新建设备。
+        // 全局偏好始终同步为「新建设备配置的默认模板」。
+        commitDeviceConfiguration(serverAdr);
     }
 
     private String[] getHistoryList() {
@@ -1453,7 +1545,7 @@ public class MainActivity extends Activity implements Scrcpy.ServiceCallbacks, S
             }
         } catch (Exception ignored) {
         }
-        if (first_time) {
+        if (first_time && deviceSelectionMode != DEVICE_SELECTION_USB) {
             startStatusMonitor();
         }
         if (!first_time && !result_of_Rotation) {

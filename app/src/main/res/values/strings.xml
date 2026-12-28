@@ -69,6 +69,10 @@
 
     <string name="device_manager">Device Manager</string>
     <string name="device_manager_title">Device Manager</string>
+    <string name="label_device_selection">Select Device</string>
+    <string name="device_connect_new">Connect to a New Device</string>
+    <string name="device_manager_edit">Manage saved devices (rename / delete)</string>
+    <string name="device_profile_created">Saved new device: %1$s</string>
     <string name="device_profile_active">Current: %1$s</string>
     <string name="device_profile_none">No device profile selected</string>
     <string name="device_profile_add">Add Device</string>
