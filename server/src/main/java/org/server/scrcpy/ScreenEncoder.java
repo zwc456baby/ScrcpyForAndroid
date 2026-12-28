@@ -28,6 +28,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 public class ScreenEncoder implements Device.RotationListener {
 
+    private static final String KEY_MAX_B_FRAMES = "max-bframes";
+
     private static final int DEFAULT_FRAME_RATE = 60; // fps
     private static final int DEFAULT_I_FRAME_INTERVAL = 1; // seconds, lower = faster recovery
 
@@ -101,9 +103,18 @@ public class ScreenEncoder implements Device.RotationListener {
         return false;
     }
 
-    private List<String> listEncoders(boolean software) {
+    private static class CodecCandidate {
+        final MediaCodec codec;
+        final String profile;
+
+        CodecCandidate(MediaCodec codec, String profile) {
+            this.codec = codec;
+            this.profile = profile;
+        }
+    }
+
+    private List<String> listEncoders(boolean software, MediaCodecInfo[] codecs) {
         List<String> names = new ArrayList<>();
-        MediaCodecInfo[] codecs = new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos();
         for (MediaCodecInfo info : codecs) {
             if (info == null || !info.isEncoder() || !supportsMime(info, mimeType)) {
                 continue;
@@ -117,6 +128,35 @@ public class ScreenEncoder implements Device.RotationListener {
         return names;
     }
 
+    private static MediaCodecInfo findCodecInfo(MediaCodecInfo[] codecs, String name) {
+        for (MediaCodecInfo info : codecs) {
+            if (info != null && name.equalsIgnoreCase(info.getName())) {
+                return info;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * KEY_LOW_LATENCY ("low-latency", API 30) is documented for low-latency DECODING.
+     * Encoder-side low latency is configured with KEY_LATENCY, max-bframes, priority and
+     * operating-rate. Some vendor OMX encoders (e.g. OMX.qcom.video.encoder.avc on
+     * Android 12) reject configure() with IllegalArgumentException whenever the
+     * "low-latency" key is present, even when its value is 0. Only set it if the
+     * encoder explicitly declares the corresponding capability.
+     */
+    private boolean supportsLowLatencyFeature(MediaCodecInfo info) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || info == null) {
+            return false;
+        }
+        try {
+            MediaCodecInfo.CodecCapabilities caps = info.getCapabilitiesForType(mimeType);
+            return caps != null && caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static String normalizeEncoderName(String encoderName) {
         if (encoderName == null) {
             return "";
@@ -128,10 +168,11 @@ public class ScreenEncoder implements Device.RotationListener {
         return name;
     }
 
-    private MediaCodec createCodec(int attempt) throws IOException {
+    private CodecCandidate createCodec(int attempt, int width, int height) throws IOException {
         Exception last = null;
-        List<String> hw = listEncoders(false);
-        List<String> sw = listEncoders(true);
+        MediaCodecInfo[] codecInfos = new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos();
+        List<String> hw = listEncoders(false, codecInfos);
+        List<String> sw = listEncoders(true, codecInfos);
         if (attempt == 0 && lastGoodEncoder.isEmpty()) {
             Ln.i("HW encoders: " + hw);
             Ln.i("SW encoders: " + sw);
@@ -171,18 +212,12 @@ public class ScreenEncoder implements Device.RotationListener {
             }
             try {
                 Ln.i("Trying video encoder: " + name);
-                MediaCodec codec = MediaCodec.createByCodecName(name);
-                String actualName = codec.getName();
-                if (isUnreliableEncoder(actualName) && !actualName.equalsIgnoreCase(encoderName)) {
-                    Ln.w("Skipping unreliable video encoder: " + actualName);
-                    try {
-                        codec.release();
-                    } catch (Exception ignored) {
-                    }
-                    continue;
+                CodecCandidate candidate = configureCandidate(name, findCodecInfo(codecInfos, name), width, height);
+                if (candidate != null) {
+                    Ln.i("Video encoder ready: " + candidate.codec.getName()
+                            + " (format=" + candidate.profile + ")");
+                    return candidate;
                 }
-                Ln.i("Video encoder ready: " + actualName);
-                return codec;
             } catch (Exception e) {
                 Ln.e("Encoder candidate failed: " + name, e);
                 last = e;
@@ -194,30 +229,76 @@ public class ScreenEncoder implements Device.RotationListener {
         throw new IOException("No video encoder available for " + mimeType, last);
     }
 
-    private MediaFormat createFormat(int bitRate, int frameRate, int iFrameInterval) {
+    /**
+     * Configure each candidate before accepting it, so that encoders which can be
+     * instantiated but reject our MediaFormat are skipped instead of crashing the server.
+     * Parameter sets are adapted to the encoder: the extended low-latency set is tried
+     * first, then the minimal baseline set for stricter vendor implementations.
+     */
+    private CodecCandidate configureCandidate(String name, MediaCodecInfo info, int width, int height)
+            throws IOException {
+        MediaFormat extended = createFormat(bitRate, frameRate, iFrameInterval,
+                supportsLowLatencyFeature(info), true);
+        setSize(extended, width, height);
+        MediaCodec codec = MediaCodec.createByCodecName(name);
+        String actualName = codec.getName();
+        if (isUnreliableEncoder(actualName) && !actualName.equalsIgnoreCase(encoderName)) {
+            Ln.w("Skipping unreliable video encoder: " + actualName);
+            codec.release();
+            return null;
+        }
+        try {
+            configure(codec, extended);
+            return new CodecCandidate(codec, "extended");
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            Ln.w("Encoder rejected extended format, retrying with baseline: "
+                    + actualName + " (" + e + ")");
+            try {
+                codec.release();
+            } catch (Exception ignored) {
+            }
+        }
+
+        MediaFormat baseline = createFormat(bitRate, frameRate, iFrameInterval, false, false);
+        setSize(baseline, width, height);
+        MediaCodec baselineCodec = MediaCodec.createByCodecName(name);
+        try {
+            configure(baselineCodec, baseline);
+            return new CodecCandidate(baselineCodec, "baseline");
+        } catch (RuntimeException e) {
+            try {
+                baselineCodec.release();
+            } catch (Exception ignored) {
+            }
+            throw e;
+        }
+    }
+
+    private MediaFormat createFormat(int bitRate, int frameRate, int iFrameInterval,
+                                     boolean lowLatency, boolean extended) {
         MediaFormat format = new MediaFormat();
         format.setString(MediaFormat.KEY_MIME, mimeType);
         format.setInteger(MediaFormat.KEY_BIT_RATE, bitRate);
         format.setInteger(MediaFormat.KEY_FRAME_RATE, frameRate);
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, iFrameInterval);
-        format.setInteger("max-bframes", 0);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            format.setInteger(MediaFormat.KEY_PRIORITY, 0);
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            format.setInteger(MediaFormat.KEY_LATENCY, 1);
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            format.setInteger(MediaFormat.KEY_OPERATING_RATE, frameRate);
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
-        }
         format.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000);
+        if (extended) {
+            format.setInteger(KEY_MAX_B_FRAMES, 0);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                format.setInteger(MediaFormat.KEY_PRIORITY, 0);
+                format.setInteger(MediaFormat.KEY_OPERATING_RATE, frameRate);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                format.setInteger(MediaFormat.KEY_LATENCY, 1);
+            }
+            if (lowLatency && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
+            }
+        }
         return format;
     }
 
@@ -315,19 +396,15 @@ public class ScreenEncoder implements Device.RotationListener {
             startAudioCapture(outputStream);  // start audio capture
         }
 
-        MediaFormat format = createFormat(bitRate, frameRate, iFrameInterval);
         device.setRotationListener(this);
         boolean alive;
         int errorCount = 0;
         ScreenCapture capture = new ScreenCapture(device);
         try {
             do {
-                MediaCodec codec = createCodec(errorCount);
-//                IBinder display = createDisplay();
-//                Rect deviceRect = device.getScreenInfo().getDeviceSize().toRect();
                 Rect videoRect = device.getScreenInfo().getVideoSize().toRect();
-                setSize(format, videoRect.width(), videoRect.height());
-                configure(codec, format);
+                CodecCandidate candidate = createCodec(errorCount, videoRect.width(), videoRect.height());
+                MediaCodec codec = candidate.codec;
                 Surface surface = null;
 
                 // setDisplaySurface(display, surface, deviceRect, videoRect);
