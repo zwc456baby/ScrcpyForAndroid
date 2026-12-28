@@ -67,6 +67,23 @@
     <string name="more_settings">More Settings ▼</string>
     <string name="collapse_settings">Collapse Settings ▲</string>
 
+    <string name="device_manager">Device Manager</string>
+    <string name="device_manager_title">Device Manager</string>
+    <string name="device_profile_active">Current: %1$s</string>
+    <string name="device_profile_none">No device profile selected</string>
+    <string name="device_profile_add">Add Device</string>
+    <string name="device_profile_edit">Edit</string>
+    <string name="device_profile_save">Save</string>
+    <string name="device_profile_cancel">Cancel</string>
+    <string name="device_profile_use">Use</string>
+    <string name="device_profile_used">Using profile: %1$s</string>
+    <string name="device_profile_name">Device name</string>
+    <string name="device_profile_name_hint">e.g. Living room TV</string>
+    <string name="device_profile_address_hint">e.g. 192.168.1.5:5555</string>
+    <string name="device_profile_empty">No saved devices yet. Tap "Add Device" to create one.</string>
+    <string name="device_profile_delete_confirm">Delete device "%1$s"?</string>
+    <string name="device_profile_name_required">Please enter a device name</string>
+
     <string name="resolution_auto">Auto</string>
     <string name="resolution_auto_need_ip">Enter remote IP to detect resolution</string>
     <string name="resolution_auto_detecting">Detecting optimal resolution…</string>

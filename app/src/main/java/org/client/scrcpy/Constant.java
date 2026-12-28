@@ -22,4 +22,8 @@ public class Constant {
     public static final String HISTORY_LIST_KEY = "history_list_key";
     public static final String USER_ID = "user_id";
 
+    // Per-device profiles (JSON array of DeviceProfile + currently selected id)
+    public static final String DEVICE_PROFILES_KEY = "device_profiles";
+    public static final String ACTIVE_PROFILE_ID_KEY = "active_device_profile_id";
+
 }

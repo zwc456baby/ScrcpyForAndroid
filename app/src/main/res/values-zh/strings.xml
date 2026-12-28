@@ -62,6 +62,23 @@
     <string name="history_delete">删除</string>
     <string name="collapse_settings">收起设置 ▲</string>
 
+    <string name="device_manager">设备管理</string>
+    <string name="device_manager_title">设备管理</string>
+    <string name="device_profile_active">当前设备：%1$s</string>
+    <string name="device_profile_none">未选择设备配置</string>
+    <string name="device_profile_add">新增设备</string>
+    <string name="device_profile_edit">编辑</string>
+    <string name="device_profile_save">保存</string>
+    <string name="device_profile_cancel">取消</string>
+    <string name="device_profile_use">选用</string>
+    <string name="device_profile_used">已切换设备：%1$s</string>
+    <string name="device_profile_name">设备名称</string>
+    <string name="device_profile_name_hint">例如：客厅电视</string>
+    <string name="device_profile_address_hint">例如：192.168.1.5:5555</string>
+    <string name="device_profile_empty">还没有保存的设备，点「新增设备」创建。</string>
+    <string name="device_profile_delete_confirm">确定删除设备「%1$s」？</string>
+    <string name="device_profile_name_required">请输入设备名称</string>
+
     <string name="resolution_auto">自动</string>
     <string name="resolution_auto_need_ip">输入远程 IP 以检测分辨率</string>
     <string name="resolution_auto_detecting">正在检测最佳分辨率…</string>

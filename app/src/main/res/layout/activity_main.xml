@@ -426,6 +426,30 @@
             </LinearLayout>
 
             <Button
+                android:id="@+id/button_device_manager"
+                android:layout_width="match_parent"
+                android:layout_height="50dp"
+                android:layout_marginLeft="10dp"
+                android:layout_marginTop="10dp"
+                android:layout_marginRight="10dp"
+                android:background="@drawable/btn_selector"
+                android:text="@string/device_manager"
+                android:textColor="@color/white"
+                android:textSize="15sp" />
+
+            <TextView
+                android:id="@+id/text_active_profile"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="10dp"
+                android:layout_marginTop="4dp"
+                android:layout_marginRight="10dp"
+                android:gravity="center"
+                android:text="@string/device_profile_none"
+                android:textColor="#A8C8E8"
+                android:textSize="13sp" />
+
+            <Button
                 android:id="@+id/button_start"
                 android:layout_width="match_parent"
                 android:layout_height="60dp"
